@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "t2digitizer"
+version = "0.1.0"
+description = "Auto-extract NMR T2 spectrum curves from figure images without manual axis calibration"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "numpy",
+    "Pillow",
+    "matplotlib",
+]
+
+[project.scripts]
+t2d = "t2digitizer.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

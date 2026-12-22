@@ -1,0 +1,30 @@
+{
+  "synthetic": true,
+  "baseline_peaks": [
+    [
+      180.0,
+      0.3,
+      0.35
+    ],
+    [
+      210.0,
+      2.2,
+      0.45
+    ]
+  ],
+  "post_peaks": [
+    [
+      90.0,
+      0.3,
+      0.35
+    ],
+    [
+      150.0,
+      2.2,
+      0.45
+    ]
+  ],
+  "area_baseline": 394.7703596538331,
+  "area_post_process": 248.1427947106645,
+  "area_ratio_post_over_baseline": 0.6285750402544313
+}
