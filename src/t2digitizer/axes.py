@@ -1,10 +1,9 @@
 """Automatic axis-box detection and pixel <-> data coordinate conversion.
 
-No manual calibration clicks: the plot frame is found by row/column
-projection of dark pixels (the spines are the longest straight dark lines
-in a typical scientific figure).  A manual ``--box`` override is available
-in the CLI for figures where detection fails.
+Long segments are paired locally to find left and bottom axes. A manual
+``--box`` override is available in the CLI when detection fails.
 """
+
 from __future__ import annotations
 
 import math
@@ -19,10 +18,12 @@ class AxisConfig:
     xmax: float = 10000.0
     ymin: float = 0.0
     ymax: float = 240.0
-    x_scale: str = "log"      # "log" or "linear"
-    y_scale: str = "linear"   # "log" or "linear"
+    x_scale: str = "log"  # "log" or "linear"
+    y_scale: str = "linear"  # "log" or "linear"
 
     def validate(self) -> None:
+        if not all(map(math.isfinite, [self.xmin, self.xmax, self.ymin, self.ymax])):
+            raise ValueError("axis limits must be finite")
         if self.x_scale not in ("log", "linear"):
             raise ValueError(f"x_scale must be 'log' or 'linear', got {self.x_scale!r}")
         if self.y_scale not in ("log", "linear"):
@@ -38,6 +39,7 @@ class AxisConfig:
 @dataclass
 class PlotBox:
     """Pixel coordinates of the axes frame (inclusive spine positions)."""
+
     left: int
     top: int
     right: int
@@ -52,38 +54,17 @@ class PlotBox:
         return self.bottom - self.top
 
     def as_dict(self) -> dict:
-        return {"left": self.left, "top": self.top,
-                "right": self.right, "bottom": self.bottom}
+        return {"left": self.left, "top": self.top, "right": self.right, "bottom": self.bottom}
 
 
-def detect_plot_box(rgb: np.ndarray, dark_thresh: int = 80,
-                    min_frac: float = 0.35) -> PlotBox:
-    """Find the axes frame by projecting dark pixels onto rows/columns.
+def detect_plot_box(rgb: np.ndarray, dark_thresh: int = 185, min_frac: float = 0.15) -> PlotBox:
+    """Single-panel API. Multiple panels must not be silently merged."""
+    from .frames import detect_plot_boxes
 
-    Horizontal spines produce rows with dark pixels spanning most of the
-    image width; vertical spines produce columns spanning most of the
-    height.  Tick labels, legends and curves are far shorter, so a
-    35%-of-dimension threshold isolates the frame.
-    """
-    if rgb.ndim != 3 or rgb.shape[2] < 3:
-        raise ValueError("expected an HxWx3 RGB array")
-    dark = (rgb[:, :, 0] < dark_thresh) & (rgb[:, :, 1] < dark_thresh) \
-        & (rgb[:, :, 2] < dark_thresh)
-    h, w = dark.shape
-    row_counts = dark.sum(axis=1)
-    col_counts = dark.sum(axis=0)
-    rows = np.flatnonzero(row_counts > min_frac * w)
-    cols = np.flatnonzero(col_counts > min_frac * h)
-    if len(rows) < 2 or len(cols) < 2:
-        raise ValueError(
-            "could not auto-detect the axes frame "
-            f"(candidate rows={len(rows)}, cols={len(cols)}); "
-            "pass --box left,top,right,bottom manually")
-    box = PlotBox(left=int(cols.min()), top=int(rows.min()),
-                  right=int(cols.max()), bottom=int(rows.max()))
-    if box.width < 50 or box.height < 50:
-        raise ValueError(f"detected plot box is implausibly small: {box}")
-    return box
+    boxes = detect_plot_boxes(rgb, dark_thresh, min_frac)
+    if len(boxes) != 1:
+        raise ValueError(f"{len(boxes)} panels found. Use detect_plot_boxes or the batch CLI.")
+    return boxes[0]
 
 
 def _frac_to_value(frac: float, vmin: float, vmax: float, scale: str) -> float:
@@ -92,8 +73,7 @@ def _frac_to_value(frac: float, vmin: float, vmax: float, scale: str) -> float:
     return vmin + frac * (vmax - vmin)
 
 
-def pixel_to_data(col: float, row: float, box: PlotBox,
-                  cfg: AxisConfig) -> tuple[float, float]:
+def pixel_to_data(col: float, row: float, box: PlotBox, cfg: AxisConfig) -> tuple[float, float]:
     """Convert a pixel position inside the frame to data coordinates."""
     fx = (col - box.left) / box.width
     fy = (box.bottom - row) / box.height  # image rows grow downwards
@@ -102,9 +82,9 @@ def pixel_to_data(col: float, row: float, box: PlotBox,
     return x, y
 
 
-def data_to_pixel(x: float, y: float, box: PlotBox,
-                  cfg: AxisConfig) -> tuple[float, float]:
+def data_to_pixel(x: float, y: float, box: PlotBox, cfg: AxisConfig) -> tuple[float, float]:
     """Inverse of :func:`pixel_to_data` (used for the overlay check)."""
+
     def frac(v: float, vmin: float, vmax: float, scale: str) -> float:
         if scale == "log":
             return (math.log10(v) - math.log10(vmin)) / (math.log10(vmax) - math.log10(vmin))

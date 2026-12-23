@@ -1,11 +1,5 @@
-"""Command line interface: one command extracts a T2 spectrum figure.
+"""Command-line entry points. "extract" accepts one file including multi-panel figures."""
 
-    t2d extract figure.png -o out/
-
-Axis limits default to a typical T2 spectrum (x: 0.1-10000 ms, log;
-y: 0-240, linear) and can be overridden; ``--box`` is the manual
-fallback when automatic frame detection fails.
-"""
 from __future__ import annotations
 
 import argparse
@@ -13,68 +7,74 @@ import json
 import sys
 from pathlib import Path
 
-import numpy as np
-from PIL import Image
-
-from .axes import AxisConfig, PlotBox, detect_plot_box
-from .trace import extract_series
-from .verify import draw_overlay, write_results
+from .axes import PlotBox
+from .batch import Options, run_batch
+from .batch import extract_image as extract_image
 
 
-def extract_image(image_path: str | Path, out_dir: str | Path,
-                  cfg: AxisConfig | None = None,
-                  box: PlotBox | None = None) -> dict:
-    """Run the full pipeline on one figure; returns the summary dict."""
-    cfg = cfg or AxisConfig()
-    cfg.validate()
-    rgb = np.asarray(Image.open(image_path).convert("RGB"))
-    box = box or detect_plot_box(rgb)
-    series = extract_series(rgb, box, cfg)
-    out_dir = Path(out_dir)
-    summary = write_results(series, box, cfg, out_dir)
-    draw_overlay(rgb, series, box, cfg, out_dir / "overlay.png")
-    return summary
+def numbers(text):
+    return tuple(float(x.strip()) for x in text.replace("，", ",").split(",") if x.strip())
 
 
-def _parse_box(text: str) -> PlotBox:
-    parts = [int(p) for p in text.split(",")]
+def parse_box(spec):
+    parts = [int(v.strip()) for v in spec.replace("，", ",").split(",")]
     if len(parts) != 4:
-        raise argparse.ArgumentTypeError("--box expects left,top,right,bottom")
-    return PlotBox(left=parts[0], top=parts[1], right=parts[2], bottom=parts[3])
+        raise argparse.ArgumentTypeError("expected left,top,right,bottom")
+    return PlotBox(*parts)
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="t2d",
-        description="Auto-extract T2 spectrum curves from a figure image "
-                    "(no manual axis calibration).")
-    sub = parser.add_subparsers(dest="command", required=True)
-    ex = sub.add_parser("extract", help="extract curves from one figure")
-    ex.add_argument("image", help="figure image (PNG/JPG)")
-    ex.add_argument("-o", "--out", default="out",
-                    help="output directory (default: out)")
-    ex.add_argument("--xmin", type=float, default=0.1)
-    ex.add_argument("--xmax", type=float, default=10000.0)
-    ex.add_argument("--ymin", type=float, default=0.0)
-    ex.add_argument("--ymax", type=float, default=240.0)
-    ex.add_argument("--x-scale", choices=["log", "linear"], default="log")
-    ex.add_argument("--y-scale", choices=["log", "linear"], default="linear")
-    ex.add_argument("--box", type=_parse_box, default=None,
-                    help="manual plot frame left,top,right,bottom in pixels "
-                         "(fallback if auto-detection fails)")
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="t2d", description="Offline T2 spectrum digitization")
+    modes = parser.add_subparsers(dest="command", required=True)
+    modes.add_parser("gui", help="Open the desktop window")
+    for name in ("extract", "batch"):
+        cmd = modes.add_parser(name)
+        cmd.add_argument("images", nargs=1 if name == "extract" else "+", type=Path)
+        cmd.add_argument("-o", "--out", type=Path, default=Path("out"))
+        cmd.add_argument(
+            "--box",
+            type=parse_box,
+            action="append",
+            help="left,top,right,bottom (repeat per panel)",
+        )
+        cmd.add_argument("--xmin", type=float)
+        cmd.add_argument("--xmax", type=float)
+        cmd.add_argument("--ymin", type=float, default=0.0)
+        cmd.add_argument(
+            "--ymax", type=numbers, default=(), help="one upper limit or a list such as 240,160"
+        )
+        cmd.add_argument("--x-scale", choices=["log", "linear"], default="log")
+        cmd.add_argument("--y-scale", choices=["log", "linear"], default="linear")
+        cmd.add_argument("--step", type=int, default=1, help="pixel sampling interval")
+        cmd.add_argument(
+            "--cuts", type=numbers, default=(5.0, 10.0, 100.0), help="time boundaries (ms)"
+        )
+        cmd.add_argument(
+            "--strict",
+            action="store_true",
+            help="never infer a hidden segment from the other trace",
+        )
     args = parser.parse_args(argv)
+    if args.command == "gui":
+        from .gui import launch
 
-    cfg = AxisConfig(xmin=args.xmin, xmax=args.xmax,
-                     ymin=args.ymin, ymax=args.ymax,
-                     x_scale=args.x_scale, y_scale=args.y_scale)
+        launch()
+        return 0
     try:
-        summary = extract_image(args.image, args.out, cfg=cfg, box=args.box)
-    except (ValueError, FileNotFoundError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        params = vars(args).copy()
+        for key in ["command", "images", "out", "box"]:
+            del params[key]
+        opts = Options(boxes=tuple(args.box or []), **params)
+        root, results = run_batch(args.images, args.out, opts)
+    except (OSError, ValueError) as err:
+        print(str(err), file=sys.stderr)
         return 1
-    print(json.dumps(summary, indent=2, ensure_ascii=False))
-    print(f"wrote {args.out}/extracted.csv, {args.out}/overlay.png, "
-          f"{args.out}/summary.json")
+    payload = results[0] if len(results) == 1 else dict(panels=results)
+    print(
+        json.dumps(dict(output=str(root), **payload), ensure_ascii=False, allow_nan=False, indent=2)
+    )
+    if any(s["qc"] in ("failed", "calibration", "incomplete") for s in results):
+        return 2
     return 0
 
 
